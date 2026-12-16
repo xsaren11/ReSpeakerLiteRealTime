@@ -6,7 +6,7 @@ import httpx
 from fastapi import WebSocketDisconnect
 
 from gateway.app import app, device_sessions, device_socket
-from gateway.config import get_settings
+from gateway.config import Settings, get_settings
 from gateway.db import Database
 from gateway.planner import Planner
 from gateway.session import DeviceSession
@@ -160,8 +160,63 @@ async def test_startup_logs_and_health_identify_build(monkeypatch, tmp_path, cap
     get_settings.cache_clear()
 
 
+async def test_ffva_mic_capture_disabled_without_explicit_opt_in(monkeypatch, tmp_path):
+    configure(monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DIAGNOSTIC_AUDIO", "true")
+    monkeypatch.delenv("FFVA_MIC_CAPTURE_ENABLED", raising=False)
+    headers = {"Content-Type": "application/octet-stream", "X-Device-Token": "device-secret"}
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/diagnostics/ffva-mic", headers=headers, content=b"\0" * 32_000
+                )
+                assert response.status_code == 404
+        assert not (tmp_path / "diagnostic-audio").exists()
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_ffva_mic_capture_requires_a_nondefault_device_token(monkeypatch, tmp_path):
+    configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("FFVA_MIC_CAPTURE_ENABLED", "true")
+    monkeypatch.setenv("DEVICE_TOKEN", Settings.model_fields["device_token"].default)
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post("/api/diagnostics/ffva-mic")
+                assert response.status_code == 404
+        assert not (tmp_path / "diagnostic-audio").exists()
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_ffva_mic_capture_refuses_shared_legacy_directory(monkeypatch, tmp_path):
+    configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("FFVA_MIC_CAPTURE_ENABLED", "true")
+    directory = tmp_path / "diagnostic-audio"
+    directory.mkdir()
+    directory.chmod(0o755)
+    headers = {"Content-Type": "application/octet-stream", "X-Device-Token": "device-secret"}
+    try:
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/diagnostics/ffva-mic", headers=headers, content=b"\0" * 32_000
+                )
+                assert response.status_code == 503
+        assert not list(directory.iterdir())
+    finally:
+        get_settings.cache_clear()
+
+
 async def test_ffva_mic_capture_saves_authenticated_wav_without_realtime_session(monkeypatch, tmp_path):
     configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("FFVA_MIC_CAPTURE_ENABLED", "true")
     sample = (1234).to_bytes(2, "little", signed=True)
     pcm = sample * 16_000
     async with app.router.lifespan_context(app):
@@ -184,6 +239,7 @@ async def test_ffva_mic_capture_saves_authenticated_wav_without_realtime_session
             assert not device_sessions
 
     path = tmp_path / "diagnostic-audio" / response.json()["file"]
+    assert path.stat().st_mode & 0o777 == 0o600
     with wave.open(str(path), "rb") as recording:
         assert recording.getnchannels() == 1
         assert recording.getsampwidth() == 2
@@ -194,6 +250,7 @@ async def test_ffva_mic_capture_saves_authenticated_wav_without_realtime_session
 
 async def test_ffva_mic_capture_rejects_bad_and_oversized_audio(monkeypatch, tmp_path):
     configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("FFVA_MIC_CAPTURE_ENABLED", "true")
     headers = {"Content-Type": "application/octet-stream", "X-Device-Token": "device-secret"}
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

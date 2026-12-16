@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import secrets
+import stat
 import wave
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Web
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from .config import DEVICE_AUDIO_FIELDS, Settings, get_settings
+from .config import DEFAULT_DEVICE_TOKEN, DEVICE_AUDIO_FIELDS, Settings, get_settings
 from .db import Database
 from .planner import Planner
 from .protocol import (
@@ -200,6 +201,8 @@ async def ffva_mic_capture(
 ) -> dict[str, Any]:
     """Save a short, isolated FFVA ASR-channel test; no Realtime session is opened."""
     settings = get_settings()
+    if not settings.ffva_mic_capture_enabled or settings.device_token == DEFAULT_DEVICE_TOKEN:
+        raise HTTPException(status_code=404, detail="FFVA microphone capture is disabled")
     if not device_token or not secrets.compare_digest(device_token, settings.device_token):
         raise HTTPException(status_code=401, detail="invalid device token")
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/octet-stream":
@@ -214,11 +217,18 @@ async def ffva_mic_capture(
         raise HTTPException(status_code=400, detail="capture must contain 1-10 seconds of PCM16")
 
     diagnostic_dir = settings.database_path.parent / "diagnostic-audio"
-    diagnostic_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        diagnostic_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory_info = diagnostic_dir.lstat()
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Diagnostic storage unavailable") from exc
+    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_mode & 0o077:
+        raise HTTPException(status_code=503, detail="Diagnostic storage must be private")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     filename = f"ffva-mic-{stamp}-{secrets.token_hex(4)}.wav"
     path = diagnostic_dir / filename
-    with wave.open(str(path), "wb") as recording:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as handle, wave.open(handle, "wb") as recording:
         recording.setnchannels(1)
         recording.setsampwidth(2)
         recording.setframerate(FFVA_CAPTURE_RATE)

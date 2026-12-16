@@ -15,11 +15,14 @@ DEVICE_AUDIO_FIELDS = frozenset({
 })
 
 
+DEFAULT_DEVICE_TOKEN = "change-device-token"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     openai_api_key: str = ""
-    device_token: str = Field(default="change-device-token", min_length=8)
+    device_token: str = Field(default=DEFAULT_DEVICE_TOKEN, min_length=8)
     ui_token: str = Field(default="change-ui-token", min_length=8)
     database_path: Path = Path("data/companion.db")
     realtime_model: str = "gpt-realtime-2.1"
@@ -39,6 +42,7 @@ class Settings(BaseSettings):
     hard_session_limit_seconds: int = Field(default=3600, ge=60, le=7200)
     playback_buffer_seconds: int = Field(default=120, ge=30, le=600)
     diagnostic_audio: bool = False
+    ffva_mic_capture_enabled: bool = False
     openai_trace: bool = False
     barge_in_enabled: bool = False
     # PCM16 RMS required during assistant playback; 0 disables the local gate.
